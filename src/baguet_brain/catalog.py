@@ -97,7 +97,7 @@ def pull_cartridge(
     dest_path = target_dir / filename
     tmp_path = target_dir / f".{filename}.tmp"
 
-    req = urllib.request.Request(url, headers={"User-Agent": "baguet-brain/1.0.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "baguet-brain/1.0.1"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = resp.read()
 

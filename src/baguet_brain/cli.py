@@ -14,12 +14,11 @@ from .bench import run_benchmark
 from .cartridge import BrainCartridge, pack_directory
 from .catalog import OFFICIAL_CATALOG, default_cartridge_dir, pull_cartridge
 from .errors import BaguetBrainError
-from .mcp_server import handle_list_cartridges, run_mcp_server
-from .server import run_server
+from .mcp_server import handle_list_cartridges
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="baguet-brain", description="Signed .bgtv hybrid RAG cartridges")
+    parser = argparse.ArgumentParser(prog="baguet-brain", description="Portable single-file offline hybrid search and developer knowledge packs")
     parser.add_argument("--version", action="version", version=f"baguet-brain {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -155,10 +154,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.cmd == "mcp":
+            try:
+                from .mcp_server import run_mcp_server
+            except ImportError as exc:
+                raise BaguetBrainError("MCP server requires optional dependencies: pip install 'baguet-brain[mcp]'") from exc
             run_mcp_server(args.cart_dir)
             return 0
 
         if args.cmd == "serve":
+            try:
+                from .server import run_server
+            except ImportError as exc:
+                raise BaguetBrainError("REST server requires optional dependencies: pip install 'baguet-brain[serve]'") from exc
             run_server(host=args.host, port=args.port, cartridge_dir=args.cart_dir)
             return 0
     except BaguetBrainError as exc:

@@ -2,11 +2,11 @@
   <img src="https://raw.githubusercontent.com/soilore/baguet-brain/main/assets/baguet-brain-banner.png" alt="BAGUET BRAIN" width="100%" />
 </p>
 
-# baguet-brain (`1.0.0`)
+# baguet-brain (`1.0.1`)
 
 **Portable single-file offline hybrid search and ready-to-use developer knowledge packs for AI coding agents.**
 
-[![Release](https://img.shields.io/badge/release-1.0.0-1D4ED8.svg?style=flat-square)](https://pypi.org/project/baguet-brain/)
+[![Release](https://img.shields.io/badge/release-1.0.1-1D4ED8.svg?style=flat-square)](https://pypi.org/project/baguet-brain/)
 [![License](https://img.shields.io/badge/license-MIT-181717.svg?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-181717.svg?style=flat-square)](https://pypi.org/project/baguet-brain/)
 [![Powered by Baguet](https://img.shields.io/badge/engine-Baguet%201.0-D92B2B.svg?style=flat-square)](https://baguet.soilore.com)
@@ -97,7 +97,7 @@ baguet-brain info ~/.baguet-brain/cartridges/ai-agents-stack.bgtv
 Turn any local folder of Markdown, Python, TypeScript, or JSON docs into a portable single-file knowledge pack:
 
 ```bash
-baguet-brain pack ./docs -o ./company-kb.bgtv --name company-kb
+baguet-brain pack ./docs ./company-kb.bgtv --name company-kb
 ```
 
 - **Optional local encryption:** pass `--encrypt --passphrase "..."` (12+ characters) to protect sensitive internal docs at rest.

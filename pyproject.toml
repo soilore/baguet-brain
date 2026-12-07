@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "baguet-brain"
-version = "1.0.0"
+version = "1.0.1"
 description = "Single-file offline hybrid RAG knowledge packs with sub-millisecond exact dense + BM25 search, MCP, and REST API."
 readme = "README.md"
 requires-python = ">=3.10"

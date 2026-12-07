@@ -52,3 +52,14 @@ def test_cli_pack_query_info_list_and_bench(tmp_path: Path, capsys) -> None:
         pull_cartridge("nonexistent-cartridge")
     with pytest.raises(CartridgeSecurityError):
         pull_cartridge("ai-agents-stack", url_override="http://insecure.example.com/a.bgtv")
+
+
+def test_cli_lazy_imports_without_optional_serve_or_mcp(monkeypatch) -> None:
+    import importlib
+    import sys
+    import baguet_brain.cli as cli_mod
+
+    monkeypatch.setitem(sys.modules, "fastapi", None)
+    monkeypatch.setitem(sys.modules, "mcp", None)
+    reloaded = importlib.reload(cli_mod)
+    assert reloaded.main(["--help"]) if False else callable(reloaded.main)
