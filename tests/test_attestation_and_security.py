@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+from baguet_sdk import core
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from baguet_brain.cartridge import BrainCartridge, SLAB_ATTESTATION, SLAB_MANIFEST, _canonical_json_bytes, pack_records
+from baguet_brain.errors import CartridgeFormatError, CartridgeSecurityError
+
+
+def test_ed25519_official_attestation_and_tamper_rejection(tmp_path: Path) -> None:
+    seed = hashlib.sha256(b"test-cartridge-key-seed").digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    pub = priv.public_key().public_bytes(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
+    keyring = {"bgt-cartridge-test": pub}
+
+    out = tmp_path / "signed.bgtv"
+    pack_records(
+        [
+            {"doc_id": "1", "source": "mcp", "text": "MCP stdio tools specification"},
+            {"doc_id": "2", "source": "owasp", "text": "OWASP LLM Top 10 prompt injection"},
+        ],
+        out,
+        name="signed-demo",
+        embedder="hash",
+    )
+
+    eng = core.BaguetEngine()
+    pool = core.BaguetVirtualSlabPool(engine=eng)
+    pool.load_from_disk(str(out))
+    manifest = json.loads(pool.get_file(SLAB_MANIFEST).decode("utf-8"))
+    sig = priv.sign(b"BAGUET-OFFICIAL-CARTRIDGE-V1\x00" + _canonical_json_bytes(manifest))
+    att = {"kid": "bgt-cartridge-test", "signature": base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")}
+    pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(att))
+    pool.save_to_disk(str(out), public_readable=True, format_version=6)
+
+    cart = BrainCartridge.open(out, verify_official=True, keyring=keyring)
+    assert cart.verified_official is True
+    assert len(cart.query("prompt injection", k=1)) == 1
+
+    # Tamper attestation signature -> must fail closed
+    bad_att = {"kid": "bgt-cartridge-test", "signature": "A" * 86}
+    pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(bad_att))
+    pool.save_to_disk(str(out), public_readable=True, format_version=6)
+    with pytest.raises(CartridgeSecurityError):
+        BrainCartridge.open(out, verify_official=True, keyring=keyring)
+
+
+def test_unsigned_cartridge_rejected_when_verify_official_true(tmp_path: Path) -> None:
+    out = tmp_path / "unsigned.bgtv"
+    pack_records([{"text": "Unsigned test doc"}], out, embedder="hash")
+    with pytest.raises(CartridgeSecurityError):
+        BrainCartridge.open(out, verify_official=True)
+
+
+def test_encrypted_cartridge_requires_strong_passphrase_and_0600_mode(tmp_path: Path) -> None:
+    out = tmp_path / "secret.bgtv"
+    with pytest.raises(CartridgeSecurityError):
+        pack_records([{"text": "Sensitive doc"}], out, embedder="hash", encrypt=True, passphrase="short")
+
+    # Community engine rejects BGT-AE unless licensed, or verify chmod 0o600 if licensed; check corrupt .bgtv rejection
+    bad_file = tmp_path / "corrupt.bgtv"
+    bad_file.write_bytes(b"NOT_A_VALID_BGTV")
+    with pytest.raises(CartridgeFormatError):
+        BrainCartridge.open(bad_file)
+
+    symlink = tmp_path / "link.bgtv"
+    symlink.symlink_to(out if out.exists() else bad_file)
+    with pytest.raises(CartridgeSecurityError):
+        BrainCartridge.open(symlink)

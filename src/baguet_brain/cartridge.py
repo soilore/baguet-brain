@@ -1,0 +1,521 @@
+"""Native .bgtv (BGTV6 lazy mmap) hybrid RAG cartridge reader and writer."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+from baguet_sdk import ai, core, license as baguet_license
+
+from .bm25 import BM25Index, reciprocal_rank_fusion
+from .embedder import Embedder, resolve_embedder
+from .errors import BaguetBrainError, CartridgeFormatError, CartridgeSecurityError
+from .ingest import DocumentChunk, load_directory, normalize_records
+
+CARTRIDGE_SCHEMA = "baguet.brain.cartridge.v1"
+SLAB_MANIFEST = "manifest.json"
+SLAB_EMBEDDINGS = "embeddings.bgt"
+SLAB_SKETCH = "sketch.bin"
+SLAB_BM25 = "bm25.bgt"
+SLAB_CHUNKS = "chunks.bgt"
+SLAB_PRIOR = "prior.bgtpr"
+SLAB_ATTESTATION = "attestation.json"
+
+MAX_CARTRIDGE_JSON_BYTES = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    doc_id: str
+    score: float
+    text: str
+    title: str
+    source: str
+    section: str
+    version: str
+    url: str
+    lang: str
+    metadata: dict[str, Any] | None = None
+
+
+def _canonical_json_bytes(obj: Mapping[str, Any]) -> bytes:
+    return json.dumps(
+        obj,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def _sanitize_error(exc: Exception) -> str:
+    msg = str(exc) or exc.__class__.__name__
+    for marker in ("/Users/", "/home/", "/var/", "BAGUET_"):
+        if marker in msg:
+            return exc.__class__.__name__
+    return msg[:240]
+
+
+def _matches_where(chunk: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:
+    if not where:
+        return True
+    extra = chunk.get("metadata") if isinstance(chunk.get("metadata"), Mapping) else {}
+    for key, expected in where.items():
+        actual = chunk.get(key)
+        if actual is None and extra:
+            actual = extra.get(key)
+        if isinstance(expected, (list, tuple, set)):
+            if actual not in expected:
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def _write_cartridge_slab(
+    out_path: Path,
+    *,
+    manifest: dict[str, Any],
+    emb_pkt: bytes,
+    sketch_bytes: bytes,
+    bm25_pkt: bytes,
+    chunks_pkt: bytes,
+    prior_bytes: bytes | None = None,
+    attestation: Mapping[str, Any] | None = None,
+    encrypt: bool = False,
+    passphrase: str | None = None,
+    engine: core.BaguetEngine | None = None,
+) -> None:
+    eng = engine or core.BaguetEngine(license_key=passphrase if encrypt else None)
+    pool = core.BaguetVirtualSlabPool(engine=eng, encrypt_manifest=bool(encrypt))
+    pool.put_file(SLAB_MANIFEST, _canonical_json_bytes(manifest))
+    pool.put_file(SLAB_EMBEDDINGS, emb_pkt)
+    pool.put_file(SLAB_SKETCH, sketch_bytes)
+    pool.put_file(SLAB_BM25, bm25_pkt)
+    pool.put_file(SLAB_CHUNKS, chunks_pkt)
+    if prior_bytes is not None:
+        pool.put_file(SLAB_PRIOR, prior_bytes)
+    if attestation is not None:
+        pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(attestation))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=str(out_path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        pool.save_to_disk(
+            str(tmp_path),
+            encrypt_manifest=bool(encrypt),
+            public_readable=not encrypt,
+            format_version=6,
+        )
+        if encrypt:
+            os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, out_path)
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise BaguetBrainError(f"Failed to write cartridge: {_sanitize_error(exc)}") from exc
+
+
+def pack_chunks(
+    chunks: Sequence[DocumentChunk],
+    output_path: str | Path,
+    *,
+    name: str = "custom",
+    version: str = "1.0",
+    embedder: Embedder | str = "auto",
+    prior_path: str | Path | None = None,
+    encrypt: bool = False,
+    passphrase: str | None = None,
+    license_key: str | None = None,
+    block_size: int = 64,
+) -> Path:
+    """Compress chunks + dense embeddings + sketch + BM25 into a single .bgtv cartridge."""
+    if not chunks:
+        raise CartridgeFormatError("Cannot pack an empty cartridge (0 chunks).")
+    if encrypt and (not passphrase or len(passphrase) < 12):
+        raise CartridgeSecurityError("Encrypted cartridges require a passphrase of at least 12 characters.")
+
+    emb_backend = resolve_embedder(embedder) if isinstance(embedder, str) else embedder
+    texts = [c.text for c in chunks]
+    vectors = emb_backend.encode(texts, is_query=False).astype(np.float16)
+
+    prior_bytes: bytes | None = None
+    prior_obj: Any = None
+    if prior_path is not None:
+        p = Path(prior_path)
+        if p.is_symlink() or not p.is_file():
+            raise CartridgeSecurityError("Prior path must be a regular non-symlink file.")
+        prior_bytes = p.read_bytes()
+        prior_key = (license_key or passphrase).encode("utf-8") if (license_key or passphrase) else None
+        try:
+            prior_obj = core.BaguetPriorDictionary.import_bpd_bytes(prior_bytes, secret_key=prior_key)
+        except Exception:
+            if prior_key is not None:
+                prior_obj = core.BaguetPriorDictionary.import_bpd_bytes(prior_bytes, secret_key=None)
+            else:
+                raise
+    eng = core.BaguetEngine(prior=prior_obj, license_key=license_key or (passphrase if encrypt else None))
+
+    chunks_raw = json.dumps(
+        [c.to_dict() for c in chunks],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+
+    emb_pkt, _ = ai.compress_embeddings(vectors, engine=eng, use_bgt_ae=bool(encrypt))
+    sketch_bytes = ai.build_embedding_sketch_index(
+        emb_pkt,
+        block_size=block_size,
+        engine=eng,
+    )
+    bm25_idx = BM25Index.build(texts)
+    bm25_pkt, _ = eng.compress_bytes(bm25_idx.to_bytes(), use_bgt_ae=bool(encrypt))
+    chunks_pkt, _ = eng.compress_bytes(chunks_raw, use_bgt_ae=bool(encrypt))
+
+    manifest = {
+        "schema": CARTRIDGE_SCHEMA,
+        "cartridge_id": name,
+        "name": name,
+        "version": version,
+        "chunk_count": len(chunks),
+        "dim": int(vectors.shape[1]),
+        "dtype": "float16",
+        "embedder": emb_backend.name,
+        "block_size": int(block_size),
+        "encrypted": bool(encrypt),
+        "hashes": {
+            SLAB_EMBEDDINGS: hashlib.sha256(emb_pkt).hexdigest(),
+            SLAB_SKETCH: hashlib.sha256(sketch_bytes).hexdigest(),
+            SLAB_BM25: hashlib.sha256(bm25_pkt).hexdigest(),
+            SLAB_CHUNKS: hashlib.sha256(chunks_pkt).hexdigest(),
+            **({SLAB_PRIOR: hashlib.sha256(prior_bytes).hexdigest()} if prior_bytes is not None else {}),
+        },
+    }
+    out = Path(output_path)
+    pool_eng = core.BaguetEngine(license_key=license_key or (passphrase if encrypt else None))
+    _write_cartridge_slab(
+        out,
+        manifest=manifest,
+        emb_pkt=emb_pkt,
+        sketch_bytes=sketch_bytes,
+        bm25_pkt=bm25_pkt,
+        chunks_pkt=chunks_pkt,
+        prior_bytes=prior_bytes,
+        encrypt=encrypt,
+        passphrase=passphrase,
+        engine=pool_eng,
+    )
+    return out
+
+
+def pack_directory(
+    input_dir: str | Path,
+    output_path: str | Path,
+    *,
+    name: str | None = None,
+    version: str = "1.0",
+    embedder: Embedder | str = "auto",
+    prior_path: str | Path | None = None,
+    encrypt: bool = False,
+    passphrase: str | None = None,
+    license_key: str | None = None,
+    chunk_chars: int = 1200,
+    overlap_chars: int = 150,
+) -> Path:
+    """Normalize a local docs directory and pack it into a .bgtv cartridge."""
+    chunks = load_directory(input_dir, source=name, version=version, chunk_chars=chunk_chars, overlap_chars=overlap_chars)
+    return pack_chunks(
+        chunks,
+        output_path,
+        name=name or Path(input_dir).name,
+        version=version,
+        embedder=embedder,
+        prior_path=prior_path,
+        encrypt=encrypt,
+        passphrase=passphrase,
+        license_key=license_key,
+    )
+
+
+def pack_records(
+    records: Sequence[Mapping[str, Any]],
+    output_path: str | Path,
+    *,
+    name: str = "custom",
+    version: str = "1.0",
+    embedder: Embedder | str = "auto",
+    prior_path: str | Path | None = None,
+    encrypt: bool = False,
+    passphrase: str | None = None,
+    license_key: str | None = None,
+) -> Path:
+    """Normalize structured JSON records and pack them into a .bgtv cartridge."""
+    chunks = normalize_records(records)
+    return pack_chunks(
+        chunks,
+        output_path,
+        name=name,
+        version=version,
+        embedder=embedder,
+        prior_path=prior_path,
+        encrypt=encrypt,
+        passphrase=passphrase,
+        license_key=license_key,
+    )
+
+
+class BrainCartridge:
+    """Open, verify, and query a .bgtv hybrid RAG cartridge."""
+
+    def __init__(
+        self,
+        *,
+        path: Path,
+        manifest: dict[str, Any],
+        chunks: list[dict[str, Any]],
+        dense_index: ai.BaguetEmbeddingIndex,
+        bm25_index: BM25Index,
+        verified_official: bool,
+        attestation: dict[str, Any] | None,
+        has_prior: bool = False,
+    ) -> None:
+        self.path = path
+        self.manifest = manifest
+        self.chunks = chunks
+        self.dense_index = dense_index
+        self.bm25_index = bm25_index
+        self.verified_official = verified_official
+        self.attestation = attestation
+        self.has_prior = has_prior
+
+    @classmethod
+    def open(
+        cls,
+        path: str | Path,
+        *,
+        passphrase: str | None = None,
+        verify_official: bool = False,
+        license_key: str | None = None,
+        keyring: Mapping[str, bytes] | None = None,
+    ) -> "BrainCartridge":
+        p = Path(path)
+        if p.is_symlink() or not p.is_file():
+            raise CartridgeSecurityError("Cartridge path must be a regular non-symlink file.")
+
+        eng = core.BaguetEngine(license_key=license_key or passphrase)
+        try:
+            pool = core.BaguetVirtualSlabPool(engine=eng)
+            pool.load_from_disk(str(p), lazy_mmap=True)
+        except Exception as exc:
+            raise CartridgeFormatError(f"Unable to open .bgtv container: {_sanitize_error(exc)}") from exc
+
+        for req_key in (SLAB_MANIFEST, SLAB_EMBEDDINGS, SLAB_SKETCH, SLAB_BM25, SLAB_CHUNKS):
+            if not pool.has_file(req_key):
+                raise CartridgeFormatError(f"Missing required cartridge entry: {req_key}")
+
+        manifest_bytes = pool.get_file(SLAB_MANIFEST)
+        if len(manifest_bytes) > 1024 * 1024:
+            raise CartridgeSecurityError("Cartridge manifest exceeds maximum allowed size.")
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        if manifest.get("schema") != CARTRIDGE_SCHEMA:
+            raise CartridgeFormatError("Unsupported cartridge schema.")
+
+        emb_pkt = pool.get_file(SLAB_EMBEDDINGS)
+        sketch_bytes = pool.get_file(SLAB_SKETCH)
+        bm25_pkt = pool.get_file(SLAB_BM25)
+        chunks_pkt = pool.get_file(SLAB_CHUNKS)
+
+        hashes = manifest.get("hashes") or {}
+        for key, blob in (
+            (SLAB_EMBEDDINGS, emb_pkt),
+            (SLAB_SKETCH, sketch_bytes),
+            (SLAB_BM25, bm25_pkt),
+            (SLAB_CHUNKS, chunks_pkt),
+        ):
+            expected = hashes.get(key)
+            if not expected or hashlib.sha256(blob).hexdigest() != expected:
+                raise CartridgeSecurityError(f"Integrity hash mismatch for {key}.")
+
+        verified_official = False
+        att_obj: dict[str, Any] | None = None
+        if pool.has_file(SLAB_ATTESTATION):
+            att_raw = pool.get_file(SLAB_ATTESTATION)
+            att_obj = json.loads(att_raw.decode("utf-8"))
+            sig = str(att_obj.get("signature") or "")
+            kid = str(att_obj.get("kid") or "bgt-cartridge-2026-01")
+            try:
+                baguet_license.verify_official_cartridge_attestation(
+                    _canonical_json_bytes(manifest),
+                    sig,
+                    kid=kid,
+                    keyring=keyring,
+                )
+                verified_official = True
+            except Exception as exc:
+                raise CartridgeSecurityError(f"Official Ed25519 attestation failed: {_sanitize_error(exc)}") from exc
+        elif verify_official:
+            raise CartridgeSecurityError("Cartridge does not contain an official Ed25519 attestation.")
+
+        att_arg = (
+            {
+                "manifest_bytes": _canonical_json_bytes(manifest),
+                "signature": str(att_obj["signature"]),
+                "kid": str(att_obj.get("kid") or "bgt-cartridge-2026-01"),
+                **({"keyring": keyring} if keyring is not None else {}),
+            }
+            if verified_official and att_obj is not None and keyring is None
+            else None
+        )
+
+        has_prior = False
+        payload_eng = eng
+        if pool.has_file(SLAB_PRIOR):
+            prior_bytes = pool.get_file(SLAB_PRIOR)
+            expected_prior = hashes.get(SLAB_PRIOR)
+            if expected_prior and hashlib.sha256(prior_bytes).hexdigest() != expected_prior:
+                raise CartridgeSecurityError(f"Integrity hash mismatch for {SLAB_PRIOR}.")
+            secret_candidates: list[bytes | None] = []
+            if passphrase:
+                secret_candidates.append(passphrase.encode("utf-8"))
+            if license_key and license_key != passphrase:
+                secret_candidates.append(license_key.encode("utf-8"))
+            secret_candidates.append(None)
+            prior_obj = None
+            last_prior_exc: Exception | None = None
+            for cand in secret_candidates:
+                try:
+                    prior_obj = core.BaguetPriorDictionary.import_bpd_bytes(prior_bytes, secret_key=cand)
+                    break
+                except Exception as exc:
+                    last_prior_exc = exc
+            if prior_obj is None:
+                raise CartridgeSecurityError(
+                    f"Failed to load embedded prior dictionary: {_sanitize_error(last_prior_exc or ValueError('invalid prior'))}"
+                )
+            payload_eng = core.BaguetEngine(prior=prior_obj, license_key=license_key or passphrase)
+            has_prior = True
+
+        encrypted = bool(manifest.get("encrypted", False))
+        try:
+            dense_index = ai.BaguetEmbeddingIndex(
+                emb_pkt,
+                sketch_bytes,
+                engine=payload_eng,
+                require_bgt_ae=True if encrypted else None,
+                cartridge_attestation=att_arg,
+            )
+            bm25_raw = payload_eng.decompress_bytes(bm25_pkt, require_bgt_ae=True if encrypted else None)
+            chunks_raw = payload_eng.decompress_bytes(chunks_pkt, require_bgt_ae=True if encrypted else None)
+        except Exception as exc:
+            raise CartridgeSecurityError(f"Failed to authenticate cartridge payloads: {_sanitize_error(exc)}") from exc
+
+        if len(chunks_raw) > MAX_CARTRIDGE_JSON_BYTES or len(bm25_raw) > MAX_CARTRIDGE_JSON_BYTES:
+            raise CartridgeSecurityError("Cartridge payload exceeds safe decompression bound.")
+
+        chunks = json.loads(chunks_raw.decode("utf-8"))
+        bm25_index = BM25Index.from_bytes(bm25_raw)
+        return cls(
+            path=p,
+            manifest=manifest,
+            chunks=chunks,
+            dense_index=dense_index,
+            bm25_index=bm25_index,
+            verified_official=verified_official,
+            attestation=att_obj,
+            has_prior=has_prior,
+        )
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "path": str(self.path),
+            "size_bytes": self.path.stat().st_size,
+            "schema": self.manifest.get("schema"),
+            "name": self.manifest.get("name"),
+            "version": self.manifest.get("version"),
+            "chunk_count": self.manifest.get("chunk_count"),
+            "dim": self.manifest.get("dim"),
+            "embedder": self.manifest.get("embedder"),
+            "encrypted": bool(self.manifest.get("encrypted", False)),
+            "verified_official": self.verified_official,
+            "has_prior": self.has_prior,
+        }
+
+    def query(
+        self,
+        text: str,
+        *,
+        k: int = 5,
+        mode: str = "hybrid",
+        where: Mapping[str, Any] | None = None,
+        embedder: Embedder | str | None = None,
+    ) -> list[SearchResult]:
+        if k <= 0:
+            return []
+        norm_mode = str(mode or "hybrid").lower()
+        if norm_mode not in {"hybrid", "dense", "bm25"}:
+            raise ValueError("mode must be one of: hybrid, dense, bm25")
+
+        allowed_ids: set[int] | None = None
+        if where:
+            allowed_ids = {idx for idx, ch in enumerate(self.chunks) if _matches_where(ch, where)}
+            if not allowed_ids:
+                return []
+
+        fetch_k = min(len(self.chunks), max(k * 4, k + 16))
+        dense_hits: list[tuple[int, float]] = []
+        bm25_hits: list[tuple[int, float]] = []
+
+        if norm_mode in {"hybrid", "dense"}:
+            if embedder is None:
+                spec = "hash" if str(self.manifest.get("embedder", "")).startswith("hash-") else str(self.manifest.get("embedder") or "auto")
+                emb_backend = resolve_embedder(spec, dim=int(self.manifest.get("dim") or 384))
+            elif isinstance(embedder, str):
+                emb_backend = resolve_embedder(embedder, dim=int(self.manifest.get("dim") or 384))
+            else:
+                emb_backend = embedder
+            q_vec = emb_backend.encode([text], is_query=True)[0]
+            ids, scores = self.dense_index.query(q_vec, k=fetch_k, metric="dot")
+            for idx_val, score_val in zip(ids.tolist(), scores.tolist()):
+                if idx_val < 0:
+                    continue
+                if allowed_ids is not None and idx_val not in allowed_ids:
+                    continue
+                dense_hits.append((int(idx_val), float(score_val)))
+
+        if norm_mode in {"hybrid", "bm25"}:
+            bm25_hits = self.bm25_index.search(text, k=fetch_k, allowed_ids=allowed_ids)
+
+        if norm_mode == "dense":
+            final_pairs = dense_hits[:k]
+        elif norm_mode == "bm25":
+            final_pairs = bm25_hits[:k]
+        else:
+            final_pairs = reciprocal_rank_fusion(dense_hits, bm25_hits, k=k)
+
+        results: list[SearchResult] = []
+        for idx_val, score_val in final_pairs:
+            ch = self.chunks[idx_val]
+            results.append(
+                SearchResult(
+                    doc_id=str(ch.get("doc_id") or idx_val),
+                    score=float(score_val),
+                    text=str(ch.get("text") or ""),
+                    title=str(ch.get("title") or ""),
+                    source=str(ch.get("source") or ""),
+                    section=str(ch.get("section") or ""),
+                    version=str(ch.get("version") or ""),
+                    url=str(ch.get("url") or ""),
+                    lang=str(ch.get("lang") or "en"),
+                    metadata=ch.get("metadata") if isinstance(ch.get("metadata"), dict) else None,
+                )
+            )
+        return results
