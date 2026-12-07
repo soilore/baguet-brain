@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "baguet-brain"
-version = "1.0.1"
-description = "Single-file offline hybrid RAG knowledge packs with sub-millisecond exact dense + BM25 search, MCP, and REST API."
+version = "1.0.2"
+description = "Open-source Compute-on-Compressed-Memory hybrid search engine (Zero-Unpack dense vectors + BM25, MCP, REST API)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

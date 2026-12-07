@@ -26,8 +26,8 @@ def test_chunk_markdown_and_load_directory(tmp_path: Path) -> None:
     (tmp_path / "doc.md").write_text("# Section A\n\nFastMCP tools.\n\n## Section B\n\nSub-millisecond search.", encoding="utf-8")
     (tmp_path / "extra.jsonl").write_text(json.dumps({"doc_id": "j1", "source": "nvd", "text": "CVE-2026-0001 details"}) + "\n", encoding="utf-8")
     chunks = load_directory(tmp_path, source="test-src", version="2026.12")
-    assert len(chunks) >= 3
-    assert any(c.section == "Section A" for c in chunks)
+    assert len(chunks) == 2
+    assert any(c.section == "Section A" and "Sub-millisecond search." in c.text for c in chunks)
     assert any(c.doc_id == "j1" and c.source == "nvd" for c in chunks)
 
     records = normalize_records([{"text": "  Alpha beta  ", "source": "s", "lang": "en", "tier": "core"}, {"text": ""}])

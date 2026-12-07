@@ -90,3 +90,19 @@ def test_open_automatically_loads_embedded_bgtpr_prior(tmp_path: Path, monkeypat
     hits = cart.query("FastMCP hybrid", k=1, mode="hybrid")
     assert len(hits) == 1
     assert "FastMCP" in hits[0].text
+
+
+def test_embedded_sketch_and_legacy_v1_chunks_decode(tmp_path: Path) -> None:
+    from baguet_brain.cartridge import _decode_chunks_payload, pack_chunks
+    from baguet_brain.ingest import chunk_markdown
+
+    legacy = [{"doc_id": "1", "text": "hello"}]
+    assert _decode_chunks_payload(legacy) == legacy
+
+    chunks = chunk_markdown("# Title\n\nZero-unpack compute on compressed memory.", source="s")
+    out = tmp_path / "embedded.bgtv"
+    pack_chunks(chunks, out, name="emb", embedder="hash", embed_sketch=True, embed_bm25=True)
+    cart = BrainCartridge.open(out)
+    assert cart.manifest["sketch_embedded"] is True
+    assert cart.manifest["bm25_embedded"] is True
+    assert len(cart.query("compressed memory", k=1)) == 1

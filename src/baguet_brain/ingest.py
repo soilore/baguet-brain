@@ -84,8 +84,9 @@ def chunk_markdown(
     title: str = "",
     lang: str = "en",
     upstream_ref: str = "",
-    chunk_chars: int = 1200,
+    chunk_chars: int = 2000,
     overlap_chars: int = 150,
+    min_chunk_chars: int = 350,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> list[DocumentChunk]:
     """Split normalized text into deterministic heading-aware chunks."""
@@ -114,9 +115,21 @@ def chunk_markdown(
             if body:
                 sections.append((sec_title, body))
 
+    merged_sections: list[tuple[str, str]] = []
+    for sec_name, sec_body in sections:
+        if not merged_sections:
+            merged_sections.append((sec_name, sec_body))
+            continue
+        prev_name, prev_body = merged_sections[-1]
+        combined_len = len(prev_body) + 2 + len(sec_body)
+        if combined_len <= chunk_chars and (len(prev_body) < min_chunk_chars or len(sec_body) < min_chunk_chars or combined_len <= chunk_chars):
+            merged_sections[-1] = (prev_name, f"{prev_body}\n\n{sec_body}")
+        else:
+            merged_sections.append((sec_name, sec_body))
+
     chunks: list[DocumentChunk] = []
     step = max(1, chunk_chars - overlap_chars)
-    for sec_idx, (sec_name, sec_body) in enumerate(sections):
+    for sec_idx, (sec_name, sec_body) in enumerate(merged_sections):
         pos = 0
         sub_idx = 0
         while pos < len(sec_body):
@@ -205,7 +218,7 @@ def load_directory(
     source: str | None = None,
     version: str = "latest",
     lang: str = "en",
-    chunk_chars: int = 1200,
+    chunk_chars: int = 2000,
     overlap_chars: int = 150,
 ) -> list[DocumentChunk]:
     """Safely walk a directory (rejecting symlinks) and normalize all supported files."""

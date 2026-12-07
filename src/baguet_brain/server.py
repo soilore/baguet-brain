@@ -23,7 +23,7 @@ class QueryRequest(BaseModel):
 
 def create_app(cartridge_dir: str | Path | None = None) -> FastAPI:
     root = (Path(cartridge_dir) if cartridge_dir else default_cartridge_dir()).resolve()
-    app = FastAPI(title="baguet-brain", version="1.0.1")
+    app = FastAPI(title="baguet-brain", version="1.0.2")
 
     @app.get("/health")
     def health() -> dict[str, Any]:
