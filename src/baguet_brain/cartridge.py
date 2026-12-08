@@ -290,10 +290,9 @@ def pack_chunks(
         "bm25_embedded": include_bm25,
         "encrypted": bool(encrypt),
         "hashes": hashes,
+        "shard_sha256s": [hashes[SLAB_EMBEDDINGS]],
     }
     out = Path(output_path)
-    pool_eng = core.BaguetEngine(license_key=license_key or (passphrase if encrypt else None))
-    pool_eng = core.BaguetEngine(license_key=license_key or (passphrase if encrypt else None))
     _write_cartridge_slab(
         out,
         manifest=manifest,

@@ -35,35 +35,35 @@ OFFICIAL_CATALOG: Mapping[str, CartridgeSpec] = {
         description="MCP specification, LangGraph, PydanticAI, LlamaIndex, Anthropic/OpenAI SDKs, and Transformers/SafeTensors.",
         cadence="weekly",
         filename="ai-agents-stack.bgtv",
-        sha256="e766f5fb3eb2bb20ae7640feb4f18b7a19e5d35f551aba4089a93298e5547ceb",
+        sha256="2f5f01677bbfbacc94fd1b292c518893296b0dee8a4f6338df46dec45d6ff807",
     ),
     "fullstack-core": CartridgeSpec(
         name="fullstack-core",
         description="React, Next.js, TypeScript, FastAPI, Pydantic v2, PostgreSQL, and Vite documentation.",
         cadence="biweekly",
         filename="fullstack-core.bgtv",
-        sha256="dcd5298820b674ccc4e0d59ae4c1d535e030ebd1045978ccbcf694e0b9d068bb",
+        sha256="3c33b1959e2037f5bbb6b72074f9cda654f2dc30f8e4557327fb8294630cf4f7",
     ),
     "cloud-devops": CartridgeSpec(
         name="cloud-devops",
         description="Kubernetes, Docker, OpenTofu/Terraform, GitHub Actions, Cloudflare Workers, and OpenTelemetry.",
         cadence="biweekly",
         filename="cloud-devops.bgtv",
-        sha256="f40ffa692d9d1ee20b38b6b6d11b947fd1234430eedca4446df5c51cd5337272",
+        sha256="d5c6f268a1ff1a72240c9505419feda7342a5d2c1b48444f6fddfb0111b62495",
     ),
     "secops-cve-owasp": CartridgeSpec(
         name="secops-cve-owasp",
         description="OWASP Top 10 (Web + LLM/Agentic), CWE Top 25, and critical NVD CVEs for offline security audits.",
         cadence="weekly",
         filename="secops-cve-owasp.bgtv",
-        sha256="744c588473ec62d0096480c36a812f5f4a6027d14967e54f7addca2169784474",
+        sha256="f888cfdb68b2d744d7e9397aefafcfa58632a90163dabed197044f1ab9eda29e",
     ),
     "arxiv-ai-core": CartridgeSpec(
         name="arxiv-ai-core",
         description="Canonical LLM systems, FlashAttention, KV-Cache, quantization, RAG, and agentic systems papers.",
         cadence="monthly",
         filename="arxiv-ai-core.bgtv",
-        sha256="da97cc54a14c66c8d21918b96f46e8d7f461904b03663ede0187b49c5425f45f",
+        sha256="be19dbe83d1786bb1bc400044a589581a371bd35ad31fb2940e536d74f932a6f",
     ),
 }
 
@@ -97,7 +97,7 @@ def pull_cartridge(
     dest_path = target_dir / filename
     tmp_path = target_dir / f".{filename}.tmp"
 
-    req = urllib.request.Request(url, headers={"User-Agent": "baguet-brain/1.0.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "baguet-brain/1.0.3"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = resp.read()
 

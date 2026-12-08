@@ -2,14 +2,16 @@
   <img src="https://raw.githubusercontent.com/soilore/baguet-brain/main/assets/baguet-brain-banner.png" alt="BAGUET BRAIN" width="100%" />
 </p>
 
+<p align="center">
+  <a href="https://pypi.org/project/baguet-brain/"><img src="https://img.shields.io/badge/release-1.0.3-1D4ED8.svg?style=flat-square" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-181717.svg?style=flat-square" alt="License" /></a>
+  <a href="https://pypi.org/project/baguet-brain/"><img src="https://img.shields.io/badge/python-3.10%2B-181717.svg?style=flat-square" alt="Python" /></a>
+  <a href="https://baguet.soilore.com"><img src="https://img.shields.io/badge/engine-Baguet%201.0-D92B2B.svg?style=flat-square" alt="Powered by Baguet" /></a>
+</p>
+
 # baguet-brain — Open-Source Compute-on-Compressed-Memory Knowledge Engine (MIT)
 
 **Query compressed semantic vectors and text directly in memory — zero unzipping, zero vector database, zero Docker, zero PyTorch.**
-
-[![Release](https://img.shields.io/badge/release-1.0.2-1D4ED8.svg?style=flat-square)](https://pypi.org/project/baguet-brain/)
-[![License](https://img.shields.io/badge/license-MIT-181717.svg?style=flat-square)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-181717.svg?style=flat-square)](https://pypi.org/project/baguet-brain/)
-[![Powered by Baguet](https://img.shields.io/badge/engine-Baguet%201.0-D92B2B.svg?style=flat-square)](https://baguet.soilore.com)
 
 `baguet-brain` is **not** a `.zip` or `.tar.gz` archive. Traditional archives are dead files on disk — you have to unpack everything before you can read or search a single line.
 
@@ -33,11 +35,11 @@ Each ready-to-use pack below was measured against a standard uncompressed RAG st
 
 | Knowledge Pack | Chunks | Standard RAG Stack | `baguet-brain` Single File | Total Footprint Saved | Text Lossless Reduction | Zero-Unpack Query (p50) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ai-agents-stack` | 81 | 379,486 B | **94,205 B** | **75.18%** (`4.03x`) | 66.44% | **0.40 ms** |
-| `fullstack-core` | 30 | 143,264 B | **36,875 B** | **74.26%** (`3.89x`) | 64.15% | **0.16 ms** |
-| `cloud-devops` | 114 | 518,851 B | **129,396 B** | **75.06%** (`4.01x`) | 68.33% | **0.57 ms** |
-| `secops-cve-owasp` | 235 | 1,021,488 B | **256,383 B** | **74.90%** (`3.98x`) | 65.62% | **1.00 ms** |
-| `arxiv-ai-core` | 52 | 269,845 B | **65,561 B** | **75.70%** (`4.12x`) | 61.42% | **0.26 ms** |
+| `ai-agents-stack` | 81 | 379,486 B | **94,224 B** | **75.17%** (`4.03x`) | 66.44% | **0.40 ms** |
+| `fullstack-core` | 30 | 143,264 B | **36,899 B** | **74.24%** (`3.88x`) | 64.15% | **0.21 ms** |
+| `cloud-devops` | 114 | 518,851 B | **129,413 B** | **75.06%** (`4.01x`) | 68.33% | **0.57 ms** |
+| `secops-cve-owasp` | 235 | 1,021,488 B | **256,404 B** | **74.90%** (`3.98x`) | 65.62% | **1.00 ms** |
+| `arxiv-ai-core` | 52 | 269,845 B | **65,587 B** | **75.69%** (`4.11x`) | 61.42% | **0.36 ms** |
 
 *Latency reflects median Top-5 exact hybrid retrieval (Zero-Unpack compressed vector search + BM25) on Apple Silicon CPU.*
 
@@ -149,6 +151,23 @@ curl -s -X POST http://127.0.0.1:8787/query \
   -H "Content-Type: application/json" \
   -d '{"cartridge": "ai-agents-stack", "query": "FastMCP stdio server", "k": 5}'
 ```
+
+---
+
+## Complete CLI & Python API Reference
+
+| Command | Purpose | Key Options |
+| :--- | :--- | :--- |
+| `baguet-brain list` | List all 5 official knowledge packs and locally installed packs | `--dir` |
+| `baguet-brain pull <name>` | Download and verify SHA-256 + official integrity attestation from Hugging Face | `--dir` |
+| `baguet-brain query <file> "<text>"` | Run Zero-Unpack exact hybrid, dense, or BM25 search directly on compressed memory | `-k`, `--mode hybrid\|dense\|bm25`, `--where`, `--verify-official`, `--passphrase`, `--json` |
+| `baguet-brain info <file>` | Inspect chunk count, dimensions, embedder, encryption status, and verification | `--verify`, `--passphrase` |
+| `baguet-brain pack <dir> <out>` | Normalize a local folder (`.md`, `.mdx`, `.html`, `.py`, `.ts`, `.jsonl`) into one portable pack | `--name`, `--version`, `--embedder auto\|onnx\|hash`, `--prior`, `--encrypt`, `--passphrase`, `--license-key` |
+| `baguet-brain bench` | Reproduce compressed search vs. uncompressed FP16 benchmark locally | `--rows`, `--dim`, `-k`, `--queries` |
+| `baguet-brain mcp` | Start a sandboxed `stdio` MCP server exposing `list_cartridges`, `search_cartridge`, `get_chunk` | `--dir` |
+| `baguet-brain serve` | Start local FastAPI REST server (`POST /query`, `GET /health`, `GET /cartridges`) | `--host`, `--port`, `--dir` |
+
+Python SDK helpers (`from baguet_brain import ...`): `pull_cartridge`, `pack_directory`, `pack_records`, `pack_chunks`, `BrainCartridge.open()`, `BrainCartridge.query()`, and `BrainCartridge.info()`.
 
 ---
 

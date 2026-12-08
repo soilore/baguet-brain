@@ -43,6 +43,7 @@ def test_ed25519_official_attestation_and_tamper_rejection(tmp_path: Path) -> No
 
     cart = BrainCartridge.open(out, verify_official=True, keyring=keyring)
     assert cart.verified_official is True
+    assert cart.manifest["shard_sha256s"] == [cart.manifest["hashes"]["embeddings.bgt"]]
     assert len(cart.query("prompt injection", k=1)) == 1
 
     # Tamper attestation signature -> must fail closed
@@ -51,6 +52,52 @@ def test_ed25519_official_attestation_and_tamper_rejection(tmp_path: Path) -> No
     pool.save_to_disk(str(out), public_readable=True, format_version=6)
     with pytest.raises(CartridgeSecurityError):
         BrainCartridge.open(out, verify_official=True, keyring=keyring)
+
+
+def test_community_sandbox_blocks_unsigned_but_allows_official_shard_sha256(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from baguet_sdk import license as baguet_license
+    from baguet_brain.ingest import normalize_records
+    from baguet_brain.cartridge import pack_chunks
+
+    seed = hashlib.sha256(b"test-sandbox-key-seed").digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    pub = priv.public_key().public_bytes(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
+
+    out = tmp_path / "sandbox_test.bgtv"
+    records = [{"doc_id": f"d{i}", "source": "s", "text": f"document {i} vector retrieval"} for i in range(4)]
+    pack_chunks(normalize_records(records), out, name="sandbox-test", embedder="hash", embed_sketch=True)
+
+    # Shrink Community sandbox limit below 4 * 384 * 2 = 3072 B so unsigned open fails
+    orig_init = core.BaguetEngine.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        self._ai_sandbox_max_bytes = 512
+
+    monkeypatch.setattr(core.BaguetEngine, "__init__", _patched_init)
+    with pytest.raises(CartridgeSecurityError):
+        BrainCartridge.open(out)
+
+    # Now sign with official key + shard_sha256s -> Community tier must unlock cleanly
+    eng = core.BaguetEngine()
+    pool = core.BaguetVirtualSlabPool(engine=eng)
+    pool.load_from_disk(str(out))
+    manifest = json.loads(pool.get_file(SLAB_MANIFEST).decode("utf-8"))
+    sig = priv.sign(b"BAGUET-OFFICIAL-CARTRIDGE-V1\x00" + _canonical_json_bytes(manifest))
+    att = {"kid": "bgt-cartridge-2026-01", "signature": base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")}
+    pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(att))
+    pool.save_to_disk(str(out), public_readable=True, format_version=6)
+
+    monkeypatch.setattr(
+        baguet_license.BaguetLicenseManager,
+        "trusted_cartridge_keyring",
+        classmethod(lambda cls: {"bgt-cartridge-2026-01": pub}),
+    )
+    cart = BrainCartridge.open(out, verify_official=True)
+    assert cart.verified_official is True
+    assert len(cart.query("vector retrieval", k=2)) >= 1
 
 
 def test_unsigned_cartridge_rejected_when_verify_official_true(tmp_path: Path) -> None:
