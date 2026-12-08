@@ -29,6 +29,8 @@ SLAB_PRIOR = "prior.bgtpr"
 SLAB_ATTESTATION = "attestation.json"
 
 MAX_CARTRIDGE_JSON_BYTES = 64 * 1024 * 1024
+CHUNK_SHARD_MAX_BYTES = 24 * 1024 * 1024
+EMB_SHARD_MAX_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -156,14 +158,48 @@ def _matches_where(chunk: Mapping[str, Any], where: Mapping[str, Any] | None) ->
     return True
 
 
+def _split_chunk_batches(
+    chunks: Sequence[DocumentChunk],
+    vectors: np.ndarray,
+    chunk_shard_max_bytes: int,
+    emb_shard_max_bytes: int,
+) -> list[tuple[int, int]]:
+    """Split chunks and aligned vectors into bounded shard ranges."""
+    row_bytes = max(1, int(vectors.shape[1] * vectors.itemsize)) if vectors.ndim == 2 else 1
+    batches: list[tuple[int, int]] = []
+    start = 0
+    cur_json_bytes = 2
+    cur_emb_bytes = 0
+    for idx, ch in enumerate(chunks):
+        item_bytes = len(_encode_chunks_v2([ch])) + 1
+        would_exceed = (
+            idx > start
+            and (
+                (cur_json_bytes + item_bytes > chunk_shard_max_bytes)
+                or (cur_emb_bytes + row_bytes > emb_shard_max_bytes)
+            )
+        )
+        if would_exceed:
+            batches.append((start, idx))
+            start = idx
+            cur_json_bytes = 2
+            cur_emb_bytes = 0
+        cur_json_bytes += item_bytes
+        cur_emb_bytes += row_bytes
+    if start < len(chunks):
+        batches.append((start, len(chunks)))
+    return batches
+
+
 def _write_cartridge_slab(
     out_path: Path,
     *,
     manifest: dict[str, Any],
-    emb_pkt: bytes,
-    sketch_bytes: bytes | None,
-    bm25_pkt: bytes | None,
-    chunks_pkt: bytes,
+    extra_slabs: Mapping[str, bytes] | None = None,
+    emb_pkt: bytes | None = None,
+    sketch_bytes: bytes | None = None,
+    bm25_pkt: bytes | None = None,
+    chunks_pkt: bytes | None = None,
     prior_bytes: bytes | None = None,
     attestation: Mapping[str, Any] | None = None,
     encrypt: bool = False,
@@ -173,12 +209,18 @@ def _write_cartridge_slab(
     eng = engine or core.BaguetEngine(license_key=passphrase if encrypt else None)
     pool = core.BaguetVirtualSlabPool(engine=eng, encrypt_manifest=bool(encrypt))
     pool.put_file(SLAB_MANIFEST, _canonical_json_bytes(manifest))
-    pool.put_file(SLAB_EMBEDDINGS, emb_pkt)
-    if sketch_bytes is not None:
-        pool.put_file(SLAB_SKETCH, sketch_bytes)
-    if bm25_pkt is not None:
-        pool.put_file(SLAB_BM25, bm25_pkt)
-    pool.put_file(SLAB_CHUNKS, chunks_pkt)
+    if extra_slabs is not None:
+        for slab_key, slab_blob in extra_slabs.items():
+            pool.put_file(slab_key, slab_blob)
+    else:
+        if emb_pkt is not None:
+            pool.put_file(SLAB_EMBEDDINGS, emb_pkt)
+        if sketch_bytes is not None:
+            pool.put_file(SLAB_SKETCH, sketch_bytes)
+        if bm25_pkt is not None:
+            pool.put_file(SLAB_BM25, bm25_pkt)
+        if chunks_pkt is not None:
+            pool.put_file(SLAB_CHUNKS, chunks_pkt)
     if prior_bytes is not None:
         pool.put_file(SLAB_PRIOR, prior_bytes)
     if attestation is not None:
@@ -217,6 +259,8 @@ def pack_chunks(
     block_size: int = 64,
     embed_sketch: bool | None = None,
     embed_bm25: bool | None = None,
+    chunk_shard_max_bytes: int = CHUNK_SHARD_MAX_BYTES,
+    emb_shard_max_bytes: int = EMB_SHARD_MAX_BYTES,
 ) -> Path:
     """Compress chunks + dense embeddings + sketch + BM25 into a single .bgtv cartridge."""
     if not chunks:
@@ -251,55 +295,119 @@ def pack_chunks(
     include_sketch = (len(chunks) > 4096) if embed_sketch is None else bool(embed_sketch)
     include_bm25 = (len(chunks) > 4096) if embed_bm25 is None else bool(embed_bm25)
 
-    emb_pkt, _ = ai.compress_embeddings(vectors, engine=pool_eng, use_bgt_ae=bool(encrypt))
-    sketch_bytes: bytes | None = None
-    if include_sketch:
-        sketch_bytes = ai.build_embedding_sketch_index(
-            emb_pkt,
-            block_size=block_size,
-            engine=pool_eng,
-        )
+    use_multi_shard = (len(chunks_raw) > chunk_shard_max_bytes) or (int(vectors.nbytes) > emb_shard_max_bytes)
+    batches = (
+        _split_chunk_batches(chunks, vectors, chunk_shard_max_bytes, emb_shard_max_bytes)
+        if use_multi_shard
+        else [(0, len(chunks))]
+    )
+
+    extra_slabs: dict[str, bytes] = {}
+    hashes: dict[str, str] = {}
     bm25_pkt: bytes | None = None
     if include_bm25:
         bm25_idx = BM25Index.build(texts)
         bm25_pkt, _ = eng.compress_bytes(bm25_idx.to_bytes(), use_bgt_ae=bool(encrypt))
-    chunks_pkt, _ = eng.compress_bytes(chunks_raw, use_bgt_ae=bool(encrypt))
-
-    hashes: dict[str, str] = {
-        SLAB_EMBEDDINGS: hashlib.sha256(emb_pkt).hexdigest(),
-        SLAB_CHUNKS: hashlib.sha256(chunks_pkt).hexdigest(),
-    }
-    if sketch_bytes is not None:
-        hashes[SLAB_SKETCH] = hashlib.sha256(sketch_bytes).hexdigest()
-    if bm25_pkt is not None:
+        extra_slabs[SLAB_BM25] = bm25_pkt
         hashes[SLAB_BM25] = hashlib.sha256(bm25_pkt).hexdigest()
-    if prior_bytes is not None:
-        hashes[SLAB_PRIOR] = hashlib.sha256(prior_bytes).hexdigest()
 
-    manifest = {
-        "schema": CARTRIDGE_SCHEMA,
-        "cartridge_id": name,
-        "name": name,
-        "version": version,
-        "chunk_count": len(chunks),
-        "dim": int(vectors.shape[1]),
-        "dtype": "float16",
-        "embedder": emb_backend.name,
-        "block_size": int(block_size),
-        "sketch_embedded": include_sketch,
-        "bm25_embedded": include_bm25,
-        "encrypted": bool(encrypt),
-        "hashes": hashes,
-        "shard_sha256s": [hashes[SLAB_EMBEDDINGS]],
-    }
+    if len(batches) <= 1:
+        emb_pkt, _ = ai.compress_embeddings(vectors, engine=pool_eng, use_bgt_ae=bool(encrypt))
+        sketch_bytes: bytes | None = None
+        if include_sketch:
+            sketch_bytes = ai.build_embedding_sketch_index(
+                emb_pkt,
+                block_size=block_size,
+                engine=pool_eng,
+            )
+        chunks_pkt, _ = eng.compress_bytes(chunks_raw, use_bgt_ae=bool(encrypt))
+        extra_slabs[SLAB_EMBEDDINGS] = emb_pkt
+        extra_slabs[SLAB_CHUNKS] = chunks_pkt
+        hashes[SLAB_EMBEDDINGS] = hashlib.sha256(emb_pkt).hexdigest()
+        hashes[SLAB_CHUNKS] = hashlib.sha256(chunks_pkt).hexdigest()
+        if sketch_bytes is not None:
+            extra_slabs[SLAB_SKETCH] = sketch_bytes
+            hashes[SLAB_SKETCH] = hashlib.sha256(sketch_bytes).hexdigest()
+        if prior_bytes is not None:
+            hashes[SLAB_PRIOR] = hashlib.sha256(prior_bytes).hexdigest()
+
+        manifest: dict[str, Any] = {
+            "schema": CARTRIDGE_SCHEMA,
+            "cartridge_id": name,
+            "name": name,
+            "version": version,
+            "chunk_count": len(chunks),
+            "dim": int(vectors.shape[1]),
+            "dtype": "float16",
+            "embedder": emb_backend.name,
+            "block_size": int(block_size),
+            "sketch_embedded": include_sketch,
+            "bm25_embedded": include_bm25,
+            "encrypted": bool(encrypt),
+            "hashes": hashes,
+            "shard_sha256s": [hashes[SLAB_EMBEDDINGS]],
+        }
+    else:
+        chunk_shards: list[str] = []
+        embedding_shards: list[str] = []
+        sketch_shards: list[str | None] = []
+        shard_offsets: list[int] = []
+        shard_counts: list[int] = []
+        shard_sha256s: list[str] = []
+        for idx, (start, end) in enumerate(batches):
+            c_key = f"chunks.{idx:03d}.bgt"
+            e_key = f"embeddings.{idx:03d}.bgt"
+            s_key = f"sketch.{idx:03d}.bin"
+            sub_chunks_raw = _encode_chunks_v2(chunks[start:end])
+            c_pkt, _ = eng.compress_bytes(sub_chunks_raw, use_bgt_ae=bool(encrypt))
+            e_pkt, _ = ai.compress_embeddings(vectors[start:end], engine=pool_eng, use_bgt_ae=bool(encrypt))
+            extra_slabs[c_key] = c_pkt
+            extra_slabs[e_key] = e_pkt
+            hashes[c_key] = hashlib.sha256(c_pkt).hexdigest()
+            hashes[e_key] = hashlib.sha256(e_pkt).hexdigest()
+            if include_sketch:
+                s_bytes = ai.build_embedding_sketch_index(e_pkt, block_size=block_size, engine=pool_eng)
+                extra_slabs[s_key] = s_bytes
+                hashes[s_key] = hashlib.sha256(s_bytes).hexdigest()
+                sketch_shards.append(s_key)
+            else:
+                sketch_shards.append(None)
+            chunk_shards.append(c_key)
+            embedding_shards.append(e_key)
+            shard_offsets.append(start)
+            shard_counts.append(end - start)
+            shard_sha256s.append(hashes[e_key])
+        if prior_bytes is not None:
+            hashes[SLAB_PRIOR] = hashlib.sha256(prior_bytes).hexdigest()
+
+        manifest = {
+            "schema": CARTRIDGE_SCHEMA,
+            "cartridge_id": name,
+            "name": name,
+            "version": version,
+            "chunk_count": len(chunks),
+            "dim": int(vectors.shape[1]),
+            "dtype": "float16",
+            "embedder": emb_backend.name,
+            "block_size": int(block_size),
+            "sketch_embedded": include_sketch,
+            "bm25_embedded": include_bm25,
+            "encrypted": bool(encrypt),
+            "multi_shard": True,
+            "chunk_shards": chunk_shards,
+            "embedding_shards": embedding_shards,
+            "sketch_shards": sketch_shards,
+            "shard_offsets": shard_offsets,
+            "shard_counts": shard_counts,
+            "hashes": hashes,
+            "shard_sha256s": shard_sha256s,
+        }
+
     out = Path(output_path)
     _write_cartridge_slab(
         out,
         manifest=manifest,
-        emb_pkt=emb_pkt,
-        sketch_bytes=sketch_bytes,
-        bm25_pkt=bm25_pkt,
-        chunks_pkt=chunks_pkt,
+        extra_slabs=extra_slabs,
         prior_bytes=prior_bytes,
         encrypt=encrypt,
         passphrase=passphrase,
@@ -374,6 +482,7 @@ class BrainCartridge:
         manifest: dict[str, Any],
         chunks: list[dict[str, Any]],
         dense_index: ai.BaguetEmbeddingIndex,
+        dense_indexes: list[tuple[int, ai.BaguetEmbeddingIndex]] | None = None,
         bm25_index: BM25Index,
         verified_official: bool,
         attestation: dict[str, Any] | None,
@@ -383,6 +492,7 @@ class BrainCartridge:
         self.manifest = manifest
         self.chunks = chunks
         self.dense_index = dense_index
+        self.dense_indexes = dense_indexes if dense_indexes is not None else [(0, dense_index)]
         self.bm25_index = bm25_index
         self.verified_official = verified_official
         self.attestation = attestation
@@ -409,9 +519,8 @@ class BrainCartridge:
         except Exception as exc:
             raise CartridgeFormatError(f"Unable to open .bgtv container: {_sanitize_error(exc)}") from exc
 
-        for req_key in (SLAB_MANIFEST, SLAB_EMBEDDINGS, SLAB_CHUNKS):
-            if not pool.has_file(req_key):
-                raise CartridgeFormatError(f"Missing required cartridge entry: {req_key}")
+        if not pool.has_file(SLAB_MANIFEST):
+            raise CartridgeFormatError(f"Missing required cartridge entry: {SLAB_MANIFEST}")
 
         manifest_bytes = pool.get_file(SLAB_MANIFEST)
         if len(manifest_bytes) > 1024 * 1024:
@@ -420,24 +529,50 @@ class BrainCartridge:
         if manifest.get("schema") != CARTRIDGE_SCHEMA:
             raise CartridgeFormatError("Unsupported cartridge schema.")
 
-        emb_pkt = pool.get_file(SLAB_EMBEDDINGS)
-        chunks_pkt = pool.get_file(SLAB_CHUNKS)
-        sketch_bytes = pool.get_file(SLAB_SKETCH) if pool.has_file(SLAB_SKETCH) else None
-        bm25_pkt = pool.get_file(SLAB_BM25) if pool.has_file(SLAB_BM25) else None
-
         hashes = manifest.get("hashes") or {}
-        to_verify: list[tuple[str, bytes]] = [
-            (SLAB_EMBEDDINGS, emb_pkt),
-            (SLAB_CHUNKS, chunks_pkt),
-        ]
-        if sketch_bytes is not None or SLAB_SKETCH in hashes:
-            if sketch_bytes is None:
-                raise CartridgeSecurityError(f"Missing integrity-bound entry: {SLAB_SKETCH}")
-            to_verify.append((SLAB_SKETCH, sketch_bytes))
+        is_multi_shard = bool(manifest.get("multi_shard", False))
+        to_verify: list[tuple[str, bytes]] = []
+        bm25_pkt = pool.get_file(SLAB_BM25) if pool.has_file(SLAB_BM25) else None
         if bm25_pkt is not None or SLAB_BM25 in hashes:
             if bm25_pkt is None:
                 raise CartridgeSecurityError(f"Missing integrity-bound entry: {SLAB_BM25}")
             to_verify.append((SLAB_BM25, bm25_pkt))
+
+        if not is_multi_shard:
+            for req_key in (SLAB_EMBEDDINGS, SLAB_CHUNKS):
+                if not pool.has_file(req_key):
+                    raise CartridgeFormatError(f"Missing required cartridge entry: {req_key}")
+            emb_pkt = pool.get_file(SLAB_EMBEDDINGS)
+            chunks_pkt = pool.get_file(SLAB_CHUNKS)
+            sketch_bytes = pool.get_file(SLAB_SKETCH) if pool.has_file(SLAB_SKETCH) else None
+            to_verify.extend([(SLAB_EMBEDDINGS, emb_pkt), (SLAB_CHUNKS, chunks_pkt)])
+            if sketch_bytes is not None or SLAB_SKETCH in hashes:
+                if sketch_bytes is None:
+                    raise CartridgeSecurityError(f"Missing integrity-bound entry: {SLAB_SKETCH}")
+                to_verify.append((SLAB_SKETCH, sketch_bytes))
+            shard_specs: list[tuple[int, bytes, bytes, bytes | None]] = [(0, emb_pkt, chunks_pkt, sketch_bytes)]
+        else:
+            chunk_shards = list(manifest.get("chunk_shards") or [])
+            embedding_shards = list(manifest.get("embedding_shards") or [])
+            sketch_shards = list(manifest.get("sketch_shards") or [None] * len(chunk_shards))
+            shard_offsets = [int(x) for x in (manifest.get("shard_offsets") or [])]
+            if not chunk_shards or len(chunk_shards) != len(embedding_shards) or len(chunk_shards) != len(shard_offsets):
+                raise CartridgeFormatError("Invalid multi-shard cartridge metadata.")
+            shard_specs = []
+            for c_key, e_key, s_key, offset in zip(chunk_shards, embedding_shards, sketch_shards, shard_offsets):
+                if not pool.has_file(c_key):
+                    raise CartridgeFormatError(f"Missing required cartridge entry: {c_key}")
+                if not pool.has_file(e_key):
+                    raise CartridgeFormatError(f"Missing required cartridge entry: {e_key}")
+                c_pkt = pool.get_file(c_key)
+                e_pkt = pool.get_file(e_key)
+                s_bytes = pool.get_file(s_key) if (s_key and pool.has_file(s_key)) else None
+                if s_key and s_bytes is None:
+                    raise CartridgeSecurityError(f"Missing integrity-bound entry: {s_key}")
+                to_verify.extend([(c_key, c_pkt), (e_key, e_pkt)])
+                if s_key and s_bytes is not None:
+                    to_verify.append((s_key, s_bytes))
+                shard_specs.append((offset, e_pkt, c_pkt, s_bytes))
 
         for key, blob in to_verify:
             expected = hashes.get(key)
@@ -504,23 +639,30 @@ class BrainCartridge:
             has_prior = True
 
         encrypted = bool(manifest.get("encrypted", False))
+        chunks: list[dict[str, Any]] = []
+        dense_indexes: list[tuple[int, ai.BaguetEmbeddingIndex]] = []
         try:
-            active_sketch = sketch_bytes
-            if active_sketch is None:
-                active_sketch = ai.build_embedding_sketch_index(
-                    emb_pkt,
-                    block_size=int(manifest.get("block_size", 64)),
+            for offset, s_emb_pkt, s_chunks_pkt, s_sketch in shard_specs:
+                active_sketch = s_sketch
+                if active_sketch is None:
+                    active_sketch = ai.build_embedding_sketch_index(
+                        s_emb_pkt,
+                        block_size=int(manifest.get("block_size", 64)),
+                        engine=eng,
+                        require_bgt_ae=True if encrypted else None,
+                    )
+                s_dense_index = ai.BaguetEmbeddingIndex(
+                    s_emb_pkt,
+                    active_sketch,
                     engine=eng,
                     require_bgt_ae=True if encrypted else None,
+                    cartridge_attestation=att_arg,
                 )
-            dense_index = ai.BaguetEmbeddingIndex(
-                emb_pkt,
-                active_sketch,
-                engine=eng,
-                require_bgt_ae=True if encrypted else None,
-                cartridge_attestation=att_arg,
-            )
-            chunks_raw = payload_eng.decompress_bytes(chunks_pkt, require_bgt_ae=True if encrypted else None)
+                dense_indexes.append((offset, s_dense_index))
+                chunks_raw = payload_eng.decompress_bytes(s_chunks_pkt, require_bgt_ae=True if encrypted else None)
+                if len(chunks_raw) > MAX_CARTRIDGE_JSON_BYTES:
+                    raise CartridgeSecurityError("Cartridge payload exceeds safe decompression bound.")
+                chunks.extend(_decode_chunks_payload(json.loads(chunks_raw.decode("utf-8"))))
             bm25_raw = (
                 payload_eng.decompress_bytes(bm25_pkt, require_bgt_ae=True if encrypted else None)
                 if bm25_pkt is not None
@@ -529,10 +671,9 @@ class BrainCartridge:
         except Exception as exc:
             raise CartridgeSecurityError(f"Failed to authenticate cartridge payloads: {_sanitize_error(exc)}") from exc
 
-        if len(chunks_raw) > MAX_CARTRIDGE_JSON_BYTES or (bm25_raw is not None and len(bm25_raw) > MAX_CARTRIDGE_JSON_BYTES):
+        if bm25_raw is not None and len(bm25_raw) > MAX_CARTRIDGE_JSON_BYTES:
             raise CartridgeSecurityError("Cartridge payload exceeds safe decompression bound.")
 
-        chunks = _decode_chunks_payload(json.loads(chunks_raw.decode("utf-8")))
         bm25_index = (
             BM25Index.from_bytes(bm25_raw)
             if bm25_raw is not None
@@ -542,7 +683,8 @@ class BrainCartridge:
             path=p,
             manifest=manifest,
             chunks=chunks,
-            dense_index=dense_index,
+            dense_index=dense_indexes[0][1],
+            dense_indexes=dense_indexes,
             bm25_index=bm25_index,
             verified_official=verified_official,
             attestation=att_obj,
@@ -598,13 +740,17 @@ class BrainCartridge:
             else:
                 emb_backend = embedder
             q_vec = emb_backend.encode([text], is_query=True)[0]
-            ids, scores = self.dense_index.query(q_vec, k=fetch_k, metric="dot")
-            for idx_val, score_val in zip(ids.tolist(), scores.tolist()):
-                if idx_val < 0:
-                    continue
-                if allowed_ids is not None and idx_val not in allowed_ids:
-                    continue
-                dense_hits.append((int(idx_val), float(score_val)))
+            for offset, d_idx in self.dense_indexes:
+                ids, scores = d_idx.query(q_vec, k=fetch_k, metric="dot")
+                for idx_val, score_val in zip(ids.tolist(), scores.tolist()):
+                    if idx_val < 0:
+                        continue
+                    global_idx = offset + int(idx_val)
+                    if allowed_ids is not None and global_idx not in allowed_ids:
+                        continue
+                    dense_hits.append((global_idx, float(score_val)))
+            dense_hits.sort(key=lambda item: item[1], reverse=True)
+            dense_hits = dense_hits[:fetch_k]
 
         if norm_mode in {"hybrid", "bm25"}:
             bm25_hits = self.bm25_index.search(text, k=fetch_k, allowed_ids=allowed_ids)

@@ -106,3 +106,30 @@ def test_embedded_sketch_and_legacy_v1_chunks_decode(tmp_path: Path) -> None:
     assert cart.manifest["sketch_embedded"] is True
     assert cart.manifest["bm25_embedded"] is True
     assert len(cart.query("compressed memory", k=1)) == 1
+
+
+def test_multi_shard_bgtv_pack_and_hybrid_search(tmp_path: Path) -> None:
+    from baguet_brain.cartridge import pack_chunks
+    from baguet_brain.ingest import normalize_records
+
+    records = [
+        {"doc_id": f"doc-{i}", "source": "s", "text": f"Topic {i}: Baguet zero unpack search shard {i}"}
+        for i in range(12)
+    ]
+    chunks = normalize_records(records)
+    out = tmp_path / "multi_shard.bgtv"
+    pack_chunks(
+        chunks,
+        out,
+        name="multi-shard-test",
+        embedder="hash",
+        chunk_shard_max_bytes=400,
+        emb_shard_max_bytes=3072,
+    )
+    cart = BrainCartridge.open(out)
+    assert cart.manifest.get("multi_shard") is True
+    assert len(cart.manifest["chunk_shards"]) >= 2
+    assert len(cart.manifest["embedding_shards"]) >= 2
+    assert len(cart.chunks) == 12
+    hits = cart.query("shard 11", k=3, mode="hybrid")
+    assert any("shard 11" in h.text for h in hits)

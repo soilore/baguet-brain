@@ -35,7 +35,7 @@ OFFICIAL_CATALOG: Mapping[str, CartridgeSpec] = {
         description="MCP specification, LangGraph, PydanticAI, LlamaIndex, Anthropic/OpenAI SDKs, and Transformers/SafeTensors.",
         cadence="weekly",
         filename="ai-agents-stack.bgtv",
-        sha256="2f5f01677bbfbacc94fd1b292c518893296b0dee8a4f6338df46dec45d6ff807",
+        sha256="ce3c38cc63590664e825ce99412b59f6d9b6f22a603fd5950d7d8c5e2445b429",
     ),
     "fullstack-core": CartridgeSpec(
         name="fullstack-core",
@@ -63,7 +63,7 @@ OFFICIAL_CATALOG: Mapping[str, CartridgeSpec] = {
         description="Canonical LLM systems, FlashAttention, KV-Cache, quantization, RAG, and agentic systems papers.",
         cadence="monthly",
         filename="arxiv-ai-core.bgtv",
-        sha256="be19dbe83d1786bb1bc400044a589581a371bd35ad31fb2940e536d74f932a6f",
+        sha256="5460ca3cf2da5ab089f8a0fe4266e299ddd2aabaae9510cfe96c124fdc12cf09",
     ),
 }
 
@@ -97,7 +97,7 @@ def pull_cartridge(
     dest_path = target_dir / filename
     tmp_path = target_dir / f".{filename}.tmp"
 
-    req = urllib.request.Request(url, headers={"User-Agent": "baguet-brain/1.0.3"})
+    req = urllib.request.Request(url, headers={"User-Agent": "baguet-brain/1.0.4"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = resp.read()
 
