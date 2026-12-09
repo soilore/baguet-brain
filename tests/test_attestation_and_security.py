@@ -122,3 +122,48 @@ def test_encrypted_cartridge_requires_strong_passphrase_and_0600_mode(tmp_path: 
     symlink.symlink_to(out if out.exists() else bad_file)
     with pytest.raises(CartridgeSecurityError):
         BrainCartridge.open(symlink)
+
+
+def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import baguet_sdk
+    from baguet_brain.cartridge import pack_records
+
+    records = [{"title": f"doc-{i}", "text": f"Baguet compressed search entry {i}"} for i in range(40)]
+    out_unsigned = tmp_path / "multishard_unsigned.bgtv"
+    pack_records(records, out_unsigned, embedder="hash", emb_shard_max_bytes=12_000)
+
+    # Open succeeds freely on Community
+    cart = BrainCartridge.open(out_unsigned, verify_official=False)
+    assert cart.manifest.get("multi_shard") is True
+    assert len(cart.chunks) == 40
+
+    # Simulate Community AI sandbox limit smaller than aggregate embeddings (40 * 384 * 2 = 30720 B)
+    monkeypatch.setattr(cart._engine, "_ai_sandbox_max_bytes", 8_192)
+    with pytest.raises(baguet_sdk.BaguetTierLimitError):
+        cart.query("Baguet compressed search", embedder="hash", k=3)
+
+    # Official signed cartridge bypasses the AI query limit cleanly
+    seed = hashlib.sha256(b"brain-v106-official-test").digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    pub = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    monkeypatch.setattr(
+        baguet_license.BaguetLicenseManager,
+        "trusted_cartridge_keyring",
+        classmethod(lambda cls: {"bgt-cartridge-2026-01": pub}),
+    )
+    out_official = tmp_path / "multishard_official.bgtv"
+    pack_records(
+        records,
+        out_official,
+        embedder="hash",
+        emb_shard_max_bytes=12_000,
+        signing_key_hex=seed.hex(),
+    )
+    official_cart = BrainCartridge.open(out_official, verify_official=True)
+    monkeypatch.setattr(official_cart._engine, "_ai_sandbox_max_bytes", 8_192)
+    hits = official_cart.query("Baguet compressed search", embedder="hash", k=3)
+    assert len(hits) == 3

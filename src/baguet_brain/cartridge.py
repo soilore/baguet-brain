@@ -191,6 +191,23 @@ def _split_chunk_batches(
     return batches
 
 
+def _make_engine(
+    *,
+    prior: Any | None = None,
+    license_key: str | bytes | None = None,
+    passphrase: str | None = None,
+) -> core.BaguetEngine:
+    token: str | None = None
+    sym_key: bytes | None = None
+    if isinstance(license_key, str) and license_key.startswith("BGTL1."):
+        token = license_key
+    elif license_key:
+        sym_key = license_key.encode("utf-8") if isinstance(license_key, str) else bytes(license_key)
+    if passphrase:
+        sym_key = passphrase.encode("utf-8")
+    return core.BaguetEngine(prior=prior, license_key=sym_key, license_token=token)
+
+
 def _write_cartridge_slab(
     out_path: Path,
     *,
@@ -206,7 +223,7 @@ def _write_cartridge_slab(
     passphrase: str | None = None,
     engine: core.BaguetEngine | None = None,
 ) -> None:
-    eng = engine or core.BaguetEngine(license_key=passphrase if encrypt else None)
+    eng = engine or _make_engine(passphrase=passphrase if encrypt else None)
     pool = core.BaguetVirtualSlabPool(engine=eng, encrypt_manifest=bool(encrypt))
     pool.put_file(SLAB_MANIFEST, _canonical_json_bytes(manifest))
     if extra_slabs is not None:
@@ -287,8 +304,10 @@ def pack_chunks(
                 prior_obj = core.BaguetPriorDictionary.import_bpd_bytes(prior_bytes, secret_key=None)
             else:
                 raise
-    pool_eng = core.BaguetEngine(license_key=license_key or (passphrase if encrypt else None))
-    eng = core.BaguetEngine(prior=prior_obj, license_key=license_key or (passphrase if encrypt else None))
+    pool_eng = _make_engine(license_key=license_key, passphrase=passphrase if encrypt else None)
+    eng = _make_engine(prior=prior_obj, license_key=license_key, passphrase=passphrase if encrypt else None)
+    pool_eng._check_tier_allowance(0x0002, "RAG Top-K", "Pro", int(vectors.nbytes), allow_sandbox=True)
+    sketch_eng = core.BaguetEngine() if not encrypt else pool_eng
 
     chunks_raw = _encode_chunks_v2(chunks)
 
@@ -318,7 +337,8 @@ def pack_chunks(
             sketch_bytes = ai.build_embedding_sketch_index(
                 emb_pkt,
                 block_size=block_size,
-                engine=pool_eng,
+                engine=sketch_eng,
+                require_bgt_ae=bool(encrypt),
             )
         chunks_pkt, _ = eng.compress_bytes(chunks_raw, use_bgt_ae=bool(encrypt))
         extra_slabs[SLAB_EMBEDDINGS] = emb_pkt
@@ -366,7 +386,12 @@ def pack_chunks(
             hashes[c_key] = hashlib.sha256(c_pkt).hexdigest()
             hashes[e_key] = hashlib.sha256(e_pkt).hexdigest()
             if include_sketch:
-                s_bytes = ai.build_embedding_sketch_index(e_pkt, block_size=block_size, engine=pool_eng)
+                s_bytes = ai.build_embedding_sketch_index(
+                    e_pkt,
+                    block_size=block_size,
+                    engine=sketch_eng,
+                    require_bgt_ae=bool(encrypt),
+                )
                 extra_slabs[s_key] = s_bytes
                 hashes[s_key] = hashlib.sha256(s_bytes).hexdigest()
                 sketch_shards.append(s_key)
@@ -487,6 +512,7 @@ class BrainCartridge:
         verified_official: bool,
         attestation: dict[str, Any] | None,
         has_prior: bool = False,
+        engine: core.BaguetEngine | None = None,
     ) -> None:
         self.path = path
         self.manifest = manifest
@@ -497,6 +523,7 @@ class BrainCartridge:
         self.verified_official = verified_official
         self.attestation = attestation
         self.has_prior = has_prior
+        self._engine = engine or core.BaguetEngine()
 
     @classmethod
     def open(
@@ -512,7 +539,7 @@ class BrainCartridge:
         if p.is_symlink() or not p.is_file():
             raise CartridgeSecurityError("Cartridge path must be a regular non-symlink file.")
 
-        eng = core.BaguetEngine(license_key=license_key or passphrase)
+        eng = _make_engine(license_key=license_key, passphrase=passphrase)
         try:
             pool = core.BaguetVirtualSlabPool(engine=eng)
             pool.load_from_disk(str(p), lazy_mmap=True)
@@ -635,7 +662,7 @@ class BrainCartridge:
                 raise CartridgeSecurityError(
                     f"Failed to load embedded prior dictionary: {_sanitize_error(last_prior_exc or ValueError('invalid prior'))}"
                 )
-            payload_eng = core.BaguetEngine(prior=prior_obj, license_key=license_key or passphrase)
+            payload_eng = _make_engine(prior=prior_obj, license_key=license_key, passphrase=passphrase)
             has_prior = True
 
         encrypted = bool(manifest.get("encrypted", False))
@@ -689,6 +716,7 @@ class BrainCartridge:
             verified_official=verified_official,
             attestation=att_obj,
             has_prior=has_prior,
+            engine=eng,
         )
 
     def info(self) -> dict[str, Any]:
@@ -732,6 +760,19 @@ class BrainCartridge:
         bm25_hits: list[tuple[int, float]] = []
 
         if norm_mode in {"hybrid", "dense"}:
+            if not self.verified_official:
+                total_emb_bytes = (
+                    int(self.manifest.get("chunk_count") or len(self.chunks))
+                    * int(self.manifest.get("dim") or 384)
+                    * 2
+                )
+                self._engine._check_tier_allowance(
+                    0x0002,
+                    "RAG Top-K",
+                    "Pro",
+                    total_emb_bytes,
+                    allow_sandbox=True,
+                )
             if embedder is None:
                 spec = "hash" if str(self.manifest.get("embedder", "")).startswith("hash-") else str(self.manifest.get("embedder") or "auto")
                 emb_backend = resolve_embedder(spec, dim=int(self.manifest.get("dim") or 384))
