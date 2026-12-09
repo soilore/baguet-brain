@@ -225,23 +225,24 @@ def _write_cartridge_slab(
 ) -> None:
     eng = engine or _make_engine(passphrase=passphrase if encrypt else None)
     pool = core.BaguetVirtualSlabPool(engine=eng, encrypt_manifest=bool(encrypt))
-    pool.put_file(SLAB_MANIFEST, _canonical_json_bytes(manifest))
+    use_ae = bool(encrypt)
+    pool.put_file(SLAB_MANIFEST, _canonical_json_bytes(manifest), use_bgt_ae=use_ae)
     if extra_slabs is not None:
         for slab_key, slab_blob in extra_slabs.items():
-            pool.put_file(slab_key, slab_blob)
+            pool.put_file(slab_key, slab_blob, use_bgt_ae=use_ae)
     else:
         if emb_pkt is not None:
-            pool.put_file(SLAB_EMBEDDINGS, emb_pkt)
+            pool.put_file(SLAB_EMBEDDINGS, emb_pkt, use_bgt_ae=use_ae)
         if sketch_bytes is not None:
-            pool.put_file(SLAB_SKETCH, sketch_bytes)
+            pool.put_file(SLAB_SKETCH, sketch_bytes, use_bgt_ae=use_ae)
         if bm25_pkt is not None:
-            pool.put_file(SLAB_BM25, bm25_pkt)
+            pool.put_file(SLAB_BM25, bm25_pkt, use_bgt_ae=use_ae)
         if chunks_pkt is not None:
-            pool.put_file(SLAB_CHUNKS, chunks_pkt)
+            pool.put_file(SLAB_CHUNKS, chunks_pkt, use_bgt_ae=use_ae)
     if prior_bytes is not None:
-        pool.put_file(SLAB_PRIOR, prior_bytes)
+        pool.put_file(SLAB_PRIOR, prior_bytes, use_bgt_ae=use_ae)
     if attestation is not None:
-        pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(attestation))
+        pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(attestation), use_bgt_ae=use_ae)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=str(out_path.parent))
@@ -676,22 +677,22 @@ class BrainCartridge:
                         s_emb_pkt,
                         block_size=int(manifest.get("block_size", 64)),
                         engine=eng,
-                        require_bgt_ae=True if encrypted else None,
+                        require_bgt_ae=bool(encrypted),
                     )
                 s_dense_index = ai.BaguetEmbeddingIndex(
                     s_emb_pkt,
                     active_sketch,
                     engine=eng,
-                    require_bgt_ae=True if encrypted else None,
+                    require_bgt_ae=bool(encrypted),
                     cartridge_attestation=att_arg,
                 )
                 dense_indexes.append((offset, s_dense_index))
-                chunks_raw = payload_eng.decompress_bytes(s_chunks_pkt, require_bgt_ae=True if encrypted else None)
+                chunks_raw = payload_eng.decompress_bytes(s_chunks_pkt, require_bgt_ae=bool(encrypted))
                 if len(chunks_raw) > MAX_CARTRIDGE_JSON_BYTES:
                     raise CartridgeSecurityError("Cartridge payload exceeds safe decompression bound.")
                 chunks.extend(_decode_chunks_payload(json.loads(chunks_raw.decode("utf-8"))))
             bm25_raw = (
-                payload_eng.decompress_bytes(bm25_pkt, require_bgt_ae=True if encrypted else None)
+                payload_eng.decompress_bytes(bm25_pkt, require_bgt_ae=bool(encrypted))
                 if bm25_pkt is not None
                 else None
             )

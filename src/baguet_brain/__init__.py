@@ -6,7 +6,7 @@ from .cartridge import BrainCartridge, SearchResult, pack_chunks, pack_directory
 from .catalog import OFFICIAL_CATALOG, CartridgeSpec, pull_cartridge
 from .errors import BaguetBrainError, CartridgeFormatError, CartridgeSecurityError
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 
 __all__ = [
     "__version__",

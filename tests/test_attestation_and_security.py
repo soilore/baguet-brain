@@ -128,8 +128,9 @@ def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import base64
+    from baguet_brain.cartridge import BrainCartridge, DocumentChunk, pack_chunks
+    from baguet_sdk import core, license as baguet_license
     import baguet_sdk
-    from baguet_sdk import license as baguet_license
     from baguet_brain.cartridge import pack_chunks
     from baguet_brain.ingest import normalize_records
 
@@ -173,3 +174,79 @@ def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
     monkeypatch.setattr(official_cart._engine, "_ai_sandbox_max_bytes", 8_192)
     hits = official_cart.query("Baguet compressed search", embedder="hash", k=3)
     assert len(hits) == 3
+
+
+def test_bgtl1_enterprise_pack_and_pro_query_on_unencrypted_cartridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from baguet_brain.cartridge import BrainCartridge, DocumentChunk, pack_chunks
+    from baguet_sdk import core, license as baguet_license
+    import baguet_sdk
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    seed = hashlib.sha256(b"brain-v107-bgtl1-test").digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    pub = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    monkeypatch.setattr(
+        baguet_license.BaguetLicenseManager,
+        "trusted_keyring",
+        classmethod(lambda cls: {"test-2026-01": pub}),
+    )
+
+    def _tok(tier: str) -> str:
+        payload = {
+            "v": 1,
+            "kid": "test-2026-01",
+            "org": f"test-{tier}@soilore.com",
+            "tier": tier,
+            "max_bytes": int(baguet_sdk.TIER_PRESETS[tier]["max_bytes"]),
+            "max_workers": 16,
+            "grace_days": 30,
+            "features": int(baguet_sdk.TIER_PRESETS[tier]["features"]),
+            "iat": 1796000000,
+            "exp": 1999999999,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        sig = priv.sign(b"BAGUET-LICENSE-V1\x00" + raw)
+        return (
+            "BGTL1."
+            + base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+            + "."
+            + base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+        )
+
+    ent_tok = _tok("enterprise")
+    pro_tok = _tok("pro")
+    chunks = [
+        DocumentChunk(
+            doc_id=f"d-{i}",
+            source="guide.md",
+            version="1.0",
+            url="",
+            section="sec",
+            title=f"Title {i}",
+            lang="en",
+            text=f"Baguet zero-decompression cartridge chunk {i}",
+            chunk_sha256=hashlib.sha256(f"Baguet zero-decompression cartridge chunk {i}".encode()).hexdigest(),
+        )
+        for i in range(40)
+    ]
+    out_path = tmp_path / "ent_unencrypted.bgtv"
+    pack_chunks(chunks, out_path, embedder="hash", license_key=ent_tok)
+
+    # Community opens & reads raw chunks freely, but is blocked on query if > sandbox
+    comm_cart = BrainCartridge.open(out_path)
+    assert len(comm_cart.chunks) == 40
+    monkeypatch.setattr(comm_cart._engine, "_ai_sandbox_max_bytes", 8_192)
+    with pytest.raises(core.BaguetSecurityError):
+        comm_cart.query("zero-decompression", embedder="hash", k=3)
+
+    # Pro & Enterprise tokens open and query the unencrypted cartridge cleanly
+    for tok in (pro_tok, ent_tok):
+        paid_cart = BrainCartridge.open(out_path, license_key=tok)
+        hits = paid_cart.query("zero-decompression", embedder="hash", k=3)
+        assert len(hits) == 3
