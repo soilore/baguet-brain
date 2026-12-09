@@ -127,6 +127,7 @@ def test_encrypted_cartridge_requires_strong_passphrase_and_0600_mode(tmp_path: 
 def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import base64
     import baguet_sdk
     from baguet_sdk import license as baguet_license
     from baguet_brain.cartridge import pack_chunks
@@ -159,13 +160,15 @@ def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
         classmethod(lambda cls: {"bgt-cartridge-2026-01": pub}),
     )
     out_official = tmp_path / "multishard_official.bgtv"
-    pack_chunks(
-        chunks,
-        out_official,
-        embedder="hash",
-        emb_shard_max_bytes=12_000,
-        signing_key_hex=seed.hex(),
-    )
+    pack_chunks(chunks, out_official, embedder="hash", emb_shard_max_bytes=12_000)
+    pool = core.BaguetVirtualSlabPool(engine=core.BaguetEngine())
+    pool.load_from_disk(str(out_official))
+    manifest = json.loads(pool.get_file(SLAB_MANIFEST).decode("utf-8"))
+    sig = priv.sign(b"BAGUET-OFFICIAL-CARTRIDGE-V1\x00" + _canonical_json_bytes(manifest))
+    att = {"kid": "bgt-cartridge-2026-01", "signature": base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")}
+    pool.put_file(SLAB_ATTESTATION, _canonical_json_bytes(att))
+    pool.save_to_disk(str(out_official), public_readable=True, format_version=6)
+
     official_cart = BrainCartridge.open(out_official, verify_official=True)
     monkeypatch.setattr(official_cart._engine, "_ai_sandbox_max_bytes", 8_192)
     hits = official_cart.query("Baguet compressed search", embedder="hash", k=3)
