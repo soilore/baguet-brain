@@ -34,13 +34,13 @@
 
 Each ready-to-use pack below was measured against a standard uncompressed RAG stack storing the same normalized text, `float32` semantic vectors, HNSW (`M=32`) graph index, and BM25 lexical index:
 
-| Knowledge Pack | Chunks | Standard RAG Stack | `baguet-brain` Single File | Total Footprint Saved | Text Lossless Reduction | Zero-Unpack Query (p50) |
+| Pack | Chunks | Raw Stack | Compressed | Saved | Text Saved | p50 Query |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ai-agents-stack` | 81 | 380,498 B | **94,418 B** | **75.19%** (`4.03x`) | 66.42% | **1.99 ms** |
-| `fullstack-core` | 30 | 143,264 B | **36,899 B** | **74.24%** (`3.88x`) | 64.15% | **0.20 ms** |
-| `cloud-devops` | 114 | 518,851 B | **129,413 B** | **75.06%** (`4.01x`) | 68.33% | **5.29 ms** |
-| `secops-cve-owasp` | 235 | 1,021,488 B | **256,404 B** | **74.90%** (`3.98x`) | 65.62% | **7.22 ms** |
-| `arxiv-ai-core` | 52 | 269,845 B | **65,581 B** | **75.70%** (`4.11x`) | 61.42% | **1.14 ms** |
+| `ai-agents-stack` | 81 | 380.5&nbsp;KB | **94.4&nbsp;KB** | **75.19%** (`4.03x`) | 66.42% | **1.99&nbsp;ms** |
+| `fullstack-core` | 30 | 143.3&nbsp;KB | **36.9&nbsp;KB** | **74.24%** (`3.88x`) | 64.15% | **0.20&nbsp;ms** |
+| `cloud-devops` | 114 | 518.9&nbsp;KB | **129.4&nbsp;KB** | **75.06%** (`4.01x`) | 68.33% | **5.29&nbsp;ms** |
+| `secops-cve-owasp` | 235 | 1,021.5&nbsp;KB | **256.4&nbsp;KB** | **74.90%** (`3.98x`) | 65.62% | **7.22&nbsp;ms** |
+| `arxiv-ai-core` | 52 | 269.8&nbsp;KB | **65.6&nbsp;KB** | **75.70%** (`4.11x`) | 61.42% | **1.14&nbsp;ms** |
 
 *Latency reflects median Top-5 exact hybrid retrieval (Zero-Unpack compressed vector search + BM25) on Apple Silicon CPU.*
 
@@ -86,13 +86,13 @@ baguet-brain info ~/.baguet-brain/cartridges/ai-agents-stack.bgtv
 
 ## Ready-to-Use Developer Knowledge Packs
 
-| Pack Name | What's Inside | Refresh Cadence | Individual Pull Command |
+| Pack | Contents | Cadence | Pull Command |
 | :--- | :--- | :--- | :--- |
-| `ai-agents-stack` | Model Context Protocol (MCP) spec & Python SDK, LangGraph, PydanticAI, LlamaIndex, Anthropic & OpenAI SDKs, SafeTensors, Transformers | Weekly | `baguet-brain pull ai-agents-stack` |
+| `ai-agents-stack` | MCP spec & Python SDK, LangGraph, PydanticAI, LlamaIndex, Anthropic & OpenAI SDKs, SafeTensors, Transformers | Weekly | `baguet-brain pull ai-agents-stack` |
 | `fullstack-core` | React, TypeScript, FastAPI, Pydantic v2, PostgreSQL, Vite, SQLAlchemy | Biweekly | `baguet-brain pull fullstack-core` |
-| `cloud-devops` | Kubernetes, Docker Compose spec, OpenTofu, Cloudflare Workers SDK, OpenTelemetry, Prometheus, GitHub Actions Runner | Biweekly | `baguet-brain pull cloud-devops` |
-| `secops-cve-owasp` | OWASP Top 10, OWASP LLM Top 10, SQLi/XSS/Auth/Secrets/SSRF/Docker/K8s CheatSheets, Critical NVD CVEs | Weekly | `baguet-brain pull secops-cve-owasp` |
-| `arxiv-ai-core` | Recent arXiv systems & inference papers (FlashAttention, KV-Cache compression, PagedAttention, LoRA/QLoRA, hybrid RAG) | Monthly | `baguet-brain pull arxiv-ai-core` |
+| `cloud-devops` | Kubernetes, Docker Compose, OpenTofu, Cloudflare Workers, OpenTelemetry, Prometheus, GitHub Actions | Biweekly | `baguet-brain pull cloud-devops` |
+| `secops-cve-owasp` | OWASP Top 10, OWASP LLM Top 10, Security CheatSheets, Critical NVD CVEs | Weekly | `baguet-brain pull secops-cve-owasp` |
+| `arxiv-ai-core` | FlashAttention, KV-Cache compression, PagedAttention, LoRA/QLoRA, hybrid RAG papers | Monthly | `baguet-brain pull arxiv-ai-core` |
 
 ---
 
