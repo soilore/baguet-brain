@@ -128,6 +128,7 @@ def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import baguet_sdk
+    from baguet_sdk import license as baguet_license
     from baguet_brain.cartridge import pack_chunks
     from baguet_brain.ingest import normalize_records
 
