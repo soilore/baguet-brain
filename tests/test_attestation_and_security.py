@@ -128,11 +128,13 @@ def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import baguet_sdk
-    from baguet_brain.cartridge import pack_records
+    from baguet_brain.cartridge import pack_chunks
+    from baguet_brain.ingest import normalize_records
 
     records = [{"title": f"doc-{i}", "text": f"Baguet compressed search entry {i}"} for i in range(40)]
+    chunks = normalize_records(records)
     out_unsigned = tmp_path / "multishard_unsigned.bgtv"
-    pack_records(records, out_unsigned, embedder="hash", emb_shard_max_bytes=12_000)
+    pack_chunks(chunks, out_unsigned, embedder="hash", emb_shard_max_bytes=12_000)
 
     # Open succeeds freely on Community
     cart = BrainCartridge.open(out_unsigned, verify_official=False)
@@ -156,8 +158,8 @@ def test_multishard_unsigned_allows_open_blocks_community_query_allows_official(
         classmethod(lambda cls: {"bgt-cartridge-2026-01": pub}),
     )
     out_official = tmp_path / "multishard_official.bgtv"
-    pack_records(
-        records,
+    pack_chunks(
+        chunks,
         out_official,
         embedder="hash",
         emb_shard_max_bytes=12_000,
