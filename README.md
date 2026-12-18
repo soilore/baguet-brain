@@ -9,7 +9,7 @@
   <a href="https://baguet.soilore.com"><img src="https://img.shields.io/badge/engine-Baguet%201.0-D92B2B.svg?style=flat-square" alt="Powered by Baguet" /></a>
 </p>
 
-# baguet-brain — Open-Source Compute-on-Compressed-Memory Knowledge Engine (MIT)
+# Open-Source Compute-on-Compressed-Memory Knowledge Engine (MIT)
 
 **Query compressed semantic vectors and text directly in memory — zero unzipping, zero vector database, zero Docker, zero PyTorch.**
 
